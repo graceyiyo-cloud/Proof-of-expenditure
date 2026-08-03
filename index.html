@@ -81,6 +81,13 @@
                 position: absolute; top: 0; left: 0;
             }
             .header-row input#company { border-bottom: none; }
+
+            /* 新增：一式兩份列印模式專用樣式 */
+            body.print-double { display: block; }
+            body.print-double .container { display: block; }
+            body.print-double .sheet { position: static; }
+            /* 新增：在第一張單據底部加上虛線，印出時剛好位於 A4 正中間 */
+            body.print-double .sheet:first-child { border-bottom: 1px dashed #999; }
         }
     </style>
 </head>
@@ -88,6 +95,8 @@
 
     <div class="controls">
         <button class="btn-print" onclick="handlePrint()">列印 A4 上半部</button>
+        <!-- 新增：一式兩份列印按鈕 -->
+        <button class="btn-print" onclick="handlePrintDouble()">列印 A4 一式兩份</button>
         <button onclick="clearForm()">清空欄位</button>
     </div>
 
@@ -202,6 +211,7 @@
             refreshReasonList();
         }
 
+        // 原本的單份列印
         function handlePrint() {
             // 儲存公司名稱
             localStorage.setItem('saved_company_name', document.getElementById('company').value);
@@ -210,6 +220,36 @@
             saveReasonToHistory(document.getElementById('reason').value);
             
             window.print();
+        }
+
+        // 新增：一式兩份列印
+        function handlePrintDouble() {
+            // 1. 儲存公司名稱與事由
+            localStorage.setItem('saved_company_name', document.getElementById('company').value);
+            saveReasonToHistory(document.getElementById('reason').value);
+            
+            // 2. 複製表單 DOM
+            const originalSheet = document.querySelector('.sheet');
+            const clonedSheet = originalSheet.cloneNode(true);
+            
+            // 3. 同步使用者輸入的值 (cloneNode 預設不複製 input 的即時 value)
+            const origInputs = originalSheet.querySelectorAll('input');
+            const clonedInputs = clonedSheet.querySelectorAll('input');
+            origInputs.forEach((input, index) => {
+                clonedInputs[index].value = input.value;
+            });
+            
+            // 4. 將複製好的表單塞入容器中
+            const container = document.querySelector('.container');
+            container.appendChild(clonedSheet);
+            
+            // 5. 套用專屬列印樣式並觸發列印
+            document.body.classList.add('print-double');
+            window.print();
+            
+            // 6. 列印結束後：無痕清理新增的 DOM 與 Class
+            document.body.classList.remove('print-double');
+            container.removeChild(clonedSheet);
         }
 
         window.onload = () => {
