@@ -68,13 +68,35 @@
         .footer span { display: flex; align-items: center; font-weight: bold; }
         .footer input { width: 100px; border-bottom: 1px solid #999; padding: 2px 5px; margin-left: 5px; }
 
+        /* 事由建議清單 */
+        .suggest-wrap { position: relative; }
+        .suggest-list {
+            position: absolute; left: 0; right: 0; top: 100%; z-index: 20;
+            margin: 0; padding: 4px 0; list-style: none;
+            background: #fff; border: 1px solid #d9d6cf; border-radius: 8px;
+            box-shadow: 0 6px 18px rgba(0,0,0,0.08); max-height: 260px; overflow-y: auto;
+        }
+        .suggest-list[hidden] { display: none; }
+        .suggest-list li {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 8px 8px 8px 15px; font-size: 17px; cursor: pointer;
+        }
+        .suggest-list li.active, .suggest-list li:hover { background: #f1f3ee; }
+        .suggest-list mark { background: #e6ecd9; color: inherit; border-radius: 3px; }
+        .suggest-del {
+            border: none; background: none; padding: 4px 8px; color: #9a958c;
+            display: flex; align-items: center; border-radius: 6px;
+        }
+        .suggest-del:hover { background: #e9e6df; color: #5a564f; }
+
         .controls { margin-bottom: 20px; display: flex; gap: 12px; }
         button { cursor: pointer; padding: 10px 24px; border-radius: 6px; border: 1px solid #ddd; font-family: sans-serif; }
         .btn-print { background: var(--primary-color); color: white; border: none; }
 
         @media print {
             body { background: none; padding: 0; margin: 0; }
-            .controls { display: none; }
+            .controls, .suggest-list { display: none !important; }
+            #desc::placeholder { color: transparent; }
             .sheet { 
                 box-shadow: none; border: none; margin: 0;
                 width: 210mm; height: 148.5mm;
@@ -120,14 +142,15 @@
                 </tr>
                 <tr>
                     <td class="label">事由</td>
-                    <td>
-                        <input type="text" id="reason" list="reason-options" placeholder="輸入關鍵字會自動出現清單...">
-                        <datalist id="reason-options"></datalist>
+                    <td class="suggest-wrap">
+                        <input type="text" id="reason" autocomplete="off" placeholder="輸入關鍵字會自動出現清單..."
+                               role="combobox" aria-autocomplete="list" aria-controls="reason-suggest" aria-expanded="false">
+                        <ul id="reason-suggest" class="suggest-list" role="listbox" hidden></ul>
                     </td>
                 </tr>
                 <tr>
                     <td class="label">說明</td>
-                    <td><input type="text" id="desc"></td>
+                    <td><input type="text" id="desc" autocomplete="off" placeholder="可輸入算式，如 120*3+50"></td>
                 </tr>
                 <tr>
                     <td class="label">金額</td>
@@ -190,25 +213,186 @@
 
         // --- 核心功能：事由記憶與自動帶出 ---
 
-        // 更新事由下拉清單 UI
-        function refreshReasonList() {
-            const history = JSON.parse(localStorage.getItem('my_reason_history') || '[]');
-            const datalist = document.getElementById('reason-options');
-            datalist.innerHTML = history.map(item => `<option value="${item}">`).join('');
+        // 事由只存在本機瀏覽器 localStorage，不會上傳
+        const REASON_KEY = 'my_reason_history';
+        const REASON_MAX = 50;
+        const SUGGEST_SHOW = 8;
+        let suggestItems = [];
+        let suggestIndex = -1;
+
+        function getReasonHistory() {
+            try { return JSON.parse(localStorage.getItem(REASON_KEY) || '[]'); } catch (e) { return []; }
         }
 
-        // 儲存新事由
+        function escapeHtml(s) {
+            return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        // 保留舊函式名稱，供既有流程呼叫
+        function refreshReasonList() {
+            if (document.activeElement === document.getElementById('reason')) renderReasonSuggest();
+        }
+
+        // 儲存新事由（最新的排最前面）
         function saveReasonToHistory(reason) {
-            if (!reason || reason.trim() === "") return;
-            let history = JSON.parse(localStorage.getItem('my_reason_history') || '[]');
-            
-            // 如果已存在則先刪除（為了讓它排到最前面）
-            history = history.filter(item => item !== reason);
+            reason = (reason || '').trim();
+            if (!reason) return;
+            let history = getReasonHistory().filter(item => item !== reason);
             history.unshift(reason);
-            
-            if (history.length > 20) history.pop(); // 最多存 20 筆
-            localStorage.setItem('my_reason_history', JSON.stringify(history));
-            refreshReasonList();
+            localStorage.setItem(REASON_KEY, JSON.stringify(history.slice(0, REASON_MAX)));
+        }
+
+        function deleteReason(reason) {
+            localStorage.setItem(REASON_KEY, JSON.stringify(getReasonHistory().filter(item => item !== reason)));
+            renderReasonSuggest();
+            document.getElementById('reason').focus();
+        }
+
+        function hideReasonSuggest() {
+            const list = document.getElementById('reason-suggest');
+            list.hidden = true;
+            document.getElementById('reason').setAttribute('aria-expanded', 'false');
+            suggestIndex = -1;
+        }
+
+        // 依關鍵字（任意位置、不分大小寫）篩出最近輸入過的事由
+        function renderReasonSuggest() {
+            const input = document.getElementById('reason');
+            const list = document.getElementById('reason-suggest');
+            const kw = input.value.trim().toLowerCase();
+            suggestItems = getReasonHistory()
+                .filter(item => item !== input.value.trim() && (!kw || item.toLowerCase().includes(kw)))
+                .slice(0, SUGGEST_SHOW);
+            suggestIndex = -1;
+            if (!suggestItems.length) { hideReasonSuggest(); return; }
+
+            list.innerHTML = suggestItems.map((item, i) => {
+                let label = escapeHtml(item);
+                if (kw) {
+                    const pos = item.toLowerCase().indexOf(kw);
+                    label = escapeHtml(item.slice(0, pos)) + '<mark>' + escapeHtml(item.slice(pos, pos + kw.length)) + '</mark>' + escapeHtml(item.slice(pos + kw.length));
+                }
+                return `<li role="option" data-i="${i}"><span>${label}</span>` +
+                    `<button type="button" class="suggest-del" data-del="${i}" aria-label="刪除這筆紀錄" title="刪除這筆紀錄">` +
+                    `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>` +
+                    `</button></li>`;
+            }).join('');
+            list.hidden = false;
+            input.setAttribute('aria-expanded', 'true');
+        }
+
+        function highlightSuggest() {
+            document.querySelectorAll('#reason-suggest li').forEach((li, i) => {
+                li.classList.toggle('active', i === suggestIndex);
+                if (i === suggestIndex) li.scrollIntoView({ block: 'nearest' });
+            });
+        }
+
+        function pickReason(i) {
+            const input = document.getElementById('reason');
+            input.value = suggestItems[i];
+            saveReasonToHistory(input.value);
+            hideReasonSuggest();
+        }
+
+        function initReasonSuggest() {
+            const input = document.getElementById('reason');
+            const list = document.getElementById('reason-suggest');
+            input.addEventListener('focus', renderReasonSuggest);
+            input.addEventListener('input', renderReasonSuggest);
+            input.addEventListener('change', () => saveReasonToHistory(input.value));
+            input.addEventListener('blur', () => setTimeout(hideReasonSuggest, 150));
+            input.addEventListener('keydown', e => {
+                if (list.hidden) return;
+                if (e.key === 'ArrowDown') { e.preventDefault(); suggestIndex = (suggestIndex + 1) % suggestItems.length; highlightSuggest(); }
+                else if (e.key === 'ArrowUp') { e.preventDefault(); suggestIndex = (suggestIndex - 1 + suggestItems.length) % suggestItems.length; highlightSuggest(); }
+                else if (e.key === 'Enter' && suggestIndex >= 0) { e.preventDefault(); pickReason(suggestIndex); }
+                else if (e.key === 'Escape') { hideReasonSuggest(); }
+            });
+            // 用 mousedown 避免先觸發 blur 讓清單消失
+            list.addEventListener('mousedown', e => {
+                e.preventDefault();
+                const del = e.target.closest('[data-del]');
+                if (del) { deleteReason(suggestItems[+del.dataset.del]); return; }
+                const li = e.target.closest('li');
+                if (li) pickReason(+li.dataset.i);
+            });
+        }
+
+        // --- 說明欄：算式自動計算（文字照常保留） ---
+        function normalizeMath(s) {
+            return s.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+                .replace(/[＋]/g, '+').replace(/[－—]/g, '-').replace(/[＊×xX]/g, '*')
+                .replace(/[／÷]/g, '/').replace(/[（]/g, '(').replace(/[）]/g, ')')
+                .replace(/[．]/g, '.').replace(/[＝]/g, '=');
+        }
+
+        // 只允許數字與 + - * / ( ) 的安全計算（不使用 eval）
+        function evalMath(expr) {
+            const tokens = expr.replace(/,/g, '').match(/\d+(?:\.\d+)?|[-+*/()]/g);
+            if (!tokens || tokens.join('') !== expr.replace(/[,\s]/g, '')) return null;
+            let pos = 0;
+            const peek = () => tokens[pos];
+            function factor() {
+                const t = tokens[pos++];
+                if (t === '-') { const v = factor(); return v === null ? null : -v; }
+                if (t === '(') { const v = sum(); if (tokens[pos++] !== ')') return null; return v; }
+                return /^\d/.test(t || '') ? parseFloat(t) : null;
+            }
+            function product() {
+                let v = factor();
+                while (v !== null && (peek() === '*' || peek() === '/')) {
+                    const op = tokens[pos++], r = factor();
+                    if (r === null || (op === '/' && r === 0)) return null;
+                    v = op === '*' ? v * r : v / r;
+                }
+                return v;
+            }
+            function sum() {
+                let v = product();
+                while (v !== null && (peek() === '+' || peek() === '-')) {
+                    const op = tokens[pos++], r = product();
+                    if (r === null) return null;
+                    v = op === '+' ? v + r : v - r;
+                }
+                return v;
+            }
+            const v = sum();
+            return (v === null || pos !== tokens.length || !isFinite(v)) ? null : v;
+        }
+
+        function formatResult(v) {
+            return (Math.round(v * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
+        }
+
+        // 找出文字中的算式片段，在後面補上「=結果」；已有結果時會重新計算
+        function calcDescription(text) {
+            const norm = normalizeMath(text);
+            if (norm.length !== text.length) return text;
+            const NUM = '\\d+(?:,\\d{3})*(?:\\.\\d+)?';
+            const re = new RegExp(`\\(*${NUM}\\)*(?:\\s*[-+*/]\\s*\\(*${NUM}\\)*)+(\\s*=\\s*(?:-?${NUM})?)?`, 'g');
+            let out = '', last = 0, m;
+            while ((m = re.exec(norm)) !== null) {
+                const hasEq = m[1] !== undefined;
+                const expr = (hasEq ? m[0].slice(0, m[0].length - m[1].length) : m[0]).trim();
+                const ops = expr.replace(/\(\d[\d,.]*\)|\d[\d,.]*/g, '').replace(/[\s()]/g, '');
+                // 只有 / 或只有 - 的片段可能是日期（12/5、115-12-09），要自己打「=」才計算
+                if (!hasEq && /^(\/+|-+)$/.test(ops)) continue;
+                const v = evalMath(expr);
+                if (v === null) continue;
+                const start = m.index, end = m.index + m[0].length;
+                const origExpr = text.slice(start, start + (hasEq ? m[0].length - m[1].length : m[0].length)).replace(/\s+$/, '');
+                out += text.slice(last, start) + origExpr + '=' + formatResult(v);
+                last = end;
+            }
+            return out + text.slice(last);
+        }
+
+        function initDescCalc() {
+            const desc = document.getElementById('desc');
+            const run = () => { const v = calcDescription(desc.value); if (v !== desc.value) desc.value = v; };
+            desc.addEventListener('blur', run);
+            desc.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
         }
 
         // 原本的單份列印
@@ -256,8 +440,9 @@
             // 帶出公司名稱
             document.getElementById('company').value = localStorage.getItem('saved_company_name') || DEFAULT_COMPANY;
             
-            // 載入歷史事由
-            refreshReasonList();
+            // 事由建議清單、說明欄算式
+            initReasonSuggest();
+            initDescCalc();
 
             // 設定今日日期
             const today = new Date();
